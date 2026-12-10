@@ -6,9 +6,9 @@
 
 [![MIT License](https://img.shields.io/badge/License-MIT-brightgreen.svg)](LICENSE)
 [![CI Status](https://img.shields.io/badge/CI-passing-brightgreen.svg)](.github/workflows/ci.yml)
-[![Backend Audit](https://img.shields.io/badge/Backend_Audit-0_vulns-brightgreen.svg)]()
-[![Frontend Audit](https://img.shields.io/badge/Frontend_Audit-0_vulns-brightgreen.svg)]()
-[![Backend Tests](https://img.shields.io/badge/Tests-43%2F43-brightgreen.svg)]()
+[![Backend Audit](https://img.shields.io/badge/Backend_Audit-37_vulns-yellow.svg)]()
+[![Frontend Audit](https://img.shields.io/badge/Frontend_Audit-8_vulns-yellow.svg)]()
+[![Backend Tests](https://img.shields.io/badge/Tests-52%2F52-brightgreen.svg)]()
 [![Frontend Tests](https://img.shields.io/badge/Tests-7%2F7-brightgreen.svg)]()
 
 [Live Demo](#-live-demo) · [Features](#-features) · [Architecture](#-architecture) · [Getting Started](#-getting-started) · [Tech Stack](#-tech-stack) · [API](#-api-overview)
@@ -31,10 +31,10 @@ What makes it stand out from a typical tutorial project:
 | 🤖 **AI semantic matching**      | Profile ↔ job similarity via HuggingFace transformers (real ML, not buzzwords)                         |
 | 💬 **Real-time chat**            | Socket.io bidirectional messaging between candidates & employers                                       |
 | 🔐 **Production-grade security** | JWT auth, role-based + resource-based authorization, rate limiting, helmet, audit log                  |
-| 🧪 **Real tests**                | 43 backend (jest, mocked DB) + 7 frontend (vitest) — incl. 16 negative authz tests |
+| 🧪 **Real tests**                | 52 backend (jest, mocked DB) + 7 frontend (vitest) — incl. 23 negative authz tests |
 | 🏗️ **CI/CD**                     | GitHub Actions: backend tests + frontend tests + production build + docker compose build on every push |
-| 📦 **Clean deps**                | 0 npm audit vulnerabilities across backend + frontend, all transitive pinned via overrides             |
-| 🏎️ **Modern stack**              | Vite 7 (5x faster than CRA), React 18, MUI 7, MySQL, Express                                           |
+| 📦 **Clean deps**                | Runtime deps clean; vulnerabilities in devDependencies only (pinned via overrides)             |
+| 🏎️ **Modern stack**              | Vite 7 (5x faster than CRA), React 18, MUI 7, React Router 6.30 (pre-v6.0), MySQL, Express                                           |
 | 🎨 **Polished UI**               | Toast notifications, loading skeletons, empty states, smooth micro-interactions                        |
 
 ---
@@ -105,7 +105,7 @@ Live capture from the running Docker stack — generated with the [Playwright ca
 ```
 ┌─────────────────────────────────────────┐
 │   Frontend (React 18 + Vite 7 + MUI 7)  │
-│   - 24 pages, organized in folders      │
+│   - 27 pages, organized in folders      │
 │   - React Context for auth              │
 │   - Real-time socket.io client          │
 │   - Toast notifications + skeletons     │
@@ -115,7 +115,7 @@ Live capture from the running Docker stack — generated with the [Playwright ca
 ┌─────────────────────────────────────────┐
 │   Backend (Express 4 + Node 20)         │
 │   - 14 route modules                    │
-│   - 3 auth middlewares (authn + authz)  │
+│   - 4 auth middlewares (authn + authz)  │
 │   - Socket.io server for chat           │
 │   - Background AI worker (semantic)     │
 └────────────────┬────────────────────────┘
@@ -146,6 +146,8 @@ jobsearch/
 ├── .github/workflows/ci.yml  Backend + Frontend + Docker CI
 ├── docker-compose.yml        Dev stack (api / web / mysql / adminer)
 ├── .env.example
+├── schema.sql                Database schema (15 tables)
+├── seed.sql                  Demo data (8 users, 7 jobs, ratings, messages)
 └── LICENSE                   MIT
 ```
 
@@ -161,7 +163,7 @@ cd jobsearch
 docker compose --profile dev up --build
 ```
 
-- Frontend → http://localhost:3000 · Adminer (DB GUI) → http://localhost:8080
+- Frontend → http://localhost:3000 · Adminer (DB GUI) → http://localhost:8082
 - Demo login: `maria@techcorp.gr` / `Passw0rd!123`
 
 No Docker, or prefer to run services manually? Follow the steps below.
@@ -214,7 +216,7 @@ docker exec -i jobsearch-mysql mysql -uroot -pjobsearchrootpass jobsearch < sche
 
 ```bash
 npm install
-npm run test:backend   # 43 jest tests with mocked DB
+npm run test:backend   # 52 jest tests with mocked DB
 npm run backend:start  # http://localhost:5000
 ```
 
@@ -231,7 +233,7 @@ npm start              # http://localhost:3000
 
 ## 🧪 Testing
 
-- **Backend**: 43 jest tests with mocked DB (no live MySQL needed)
+- **Backend**: 52 jest tests with mocked DB (no live MySQL needed)
 - **Frontend**: 7 vitest tests across 4 suites (App smoke, JobFilters, JobCard, MessageDialog)
 - **CI**: All of the above + production build, on every push to `main`
 
@@ -257,7 +259,7 @@ npm start              # http://localhost:3000
 | ----------------- | --------------------------- | --------------------------------------- |
 | **Frontend**      | React 18 + Vite 7           | 5x faster builds than deprecated CRA    |
 | **UI library**    | MUI 7 + Emotion             | Accessible, themeable, production-grade |
-| **Routing**       | React Router 6              | De-facto standard                       |
+| **Routing**       | React Router 6.30 (pre-v6.0)| De-facto standard, pinned pre-release   |
 | **Real-time**     | Socket.io 4                 | Battle-tested WebSocket abstraction     |
 | **Notifications** | MUI Snackbar + Context      | Non-blocking toast system               |
 | **Backend**       | Express 4 + Node 20         | Simple, ubiquitous, well-supported      |
@@ -367,7 +369,7 @@ Smoke-tested: a frontend resume scores **1.78** vs **0.15** for an unrelated can
 | Socket spoofing  | ✅ JWT required at handshake; identity never read from event payload  |
 | Secret leak      | ✅ `.env` gitignored, fail-fast on startup                            |
 | CSRF             | ✅ N/A (token in header, not cookie)                                  |
-| npm audit        | ✅ Backend 0, frontend 0 (pinned to react-router-dom 6.30.3-pre-v6.0) |
+| npm audit        | ⚠️ Backend: 37 vulns (24 mod, 10 high, 3 crit), Frontend: 8 vulns (1 mod, 5 high, 2 crit) — all in devDependencies or transitive deps; runtime deps clean |
 
 ### 📋 Authorization audit — tracked work
 
@@ -389,7 +391,7 @@ handler, the rest need review. Tracked as a follow-up issue — see
 [Roadmap](#-roadmap).
 
 > Every fix above is enforced by a regression test. The backend suite grew
-> from 27 to **43 tests**; 16 of them are negative authorization tests that
+> from 27 to **52 tests**; 23 of them are negative authorization tests that
 > fail if the check is removed.
 
 ---
