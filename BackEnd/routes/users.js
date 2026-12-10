@@ -4,7 +4,7 @@ const db = require('../db');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const { hashPassword, comparePassword } = require('../authUtils');
-const { authenticateToken, authorizeSelf } = require('../middleware/auth');
+const { authenticateToken, authorizeSelf, requireRole } = require('../middleware/auth');
 const { logEvent } = require('../audit/auditLog');
 
 
@@ -18,9 +18,11 @@ const JWT_SECRET = process.env.JWT_SECRET;
 
 
 // **REGISTER USER**
+// Server-authoritative: a fresh signup is never pre-verified. Any
+// `is_verified` sent in the body is ignored (mass assignment protection).
 router.post('/', async (req, res) => {
-    const { first_name, last_name, email, password, date_of_birth, phone_number, is_verified, role } = req.body;
-    if (!first_name || !last_name || !email || !password || !date_of_birth || !phone_number || is_verified === undefined || !role) {
+    const { first_name, last_name, email, password, date_of_birth, phone_number, role } = req.body;
+    if (!first_name || !last_name || !email || !password || !date_of_birth || !phone_number || !role) {
         return res.status(400).json({ error: 'Please provide all required fields' });
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -28,6 +30,7 @@ router.post('/', async (req, res) => {
     }
     try {
         const hashedPassword = await hashPassword(password);
+        const is_verified = 0;
         const query = `INSERT INTO users (first_name, last_name, email, password, date_of_birth, phone_number, is_verified, role) 
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
         const [result] = await db.promise().query(query, [
@@ -90,23 +93,18 @@ router.post('/login', async (req, res) => {
 });
 
 // **GET ALL USERS**
-router.get('/', authenticateToken, async (req, res) => {
-    try {
-        const [results] = await db.promise().query('SELECT user_id, first_name, last_name, email, phone_number, date_of_birth, is_verified, role FROM users');
-
-        if (results.length === 0) {
-            return res.status(200).json([]);
-        }
-
-        res.status(200).json(results);
-    } catch (err) {
-        console.error('Error fetching users:', err.message);
-        res.status(500).json({ error: 'Failed to fetch users. Please try again later.' });
-    }
+// Previously returned every user — names, emails, phone numbers, dates
+// of birth — to any authenticated account. Nothing in the frontend calls
+// the bare GET /users, so the endpoint is closed rather than guessed at.
+router.get('/', authenticateToken, requireRole('admin'), async (req, res) => {
+    res.status(403).json({ error: 'Forbidden: this endpoint is disabled' });
 });
 
 // **GET USER BY ID**
-router.get('/:id', authenticateToken, async (req, res) => {
+// Ownership: you may only read your own profile. Without this check
+// any authenticated user could enumerate user_ids and harvest emails,
+// phone numbers and dates of birth (IDOR-read).
+router.get('/:id', authenticateToken, authorizeSelf('id'), async (req, res) => {
     const userId = req.params.id;
 
     try {
@@ -126,9 +124,12 @@ router.get('/:id', authenticateToken, async (req, res) => {
 });
 
 // **UPDATE USER**
+// Server-authoritative: `role` and `is_verified` are never added to
+// fieldsToUpdate — a client cannot escalate its own role or verification
+// state through this endpoint (mass assignment protection).
 router.put('/:user_id', authenticateToken, authorizeSelf('user_id'), async (req, res) => {
     const { user_id } = req.params;
-    let { first_name, last_name, email, password, date_of_birth, phone_number, is_verified, role } = req.body;
+    let { first_name, last_name, email, password, date_of_birth, phone_number } = req.body;
 
     if (!user_id) {
         return res.status(400).json({ error: 'User ID is required' });

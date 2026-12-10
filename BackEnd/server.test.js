@@ -93,20 +93,21 @@ test('Should return a 500 status code when deleting a user with foreign key cons
     expect(response.statusCode).toBe(500);
 });
 
-test('Should return a 200 status code when searching for users by name', async () => {
-    db.promise().query.mockResolvedValueOnce([[{ user_id: 1, first_name: 'John' }]]);
+test('Should not list all users by name search (endpoint is closed)', async () => {
     const response = await request(app)
         .get('/users?name=John')
         .set('Authorization', token());
-    expect(response.statusCode).toBe(200);
+    // The bulk user listing endpoint is disabled: it previously dumped
+    // every user's email/phone/DOB to any authenticated account, and the
+    // ?name filter was never actually implemented (no req.query.name).
+    expect(response.statusCode).toBe(403);
 });
 
-test('Should return a 200 status code when retrieving a paginated list of users', async () => {
-    db.promise().query.mockResolvedValueOnce([[{ user_id: 1 }, { user_id: 2 }]]);
+test('Should not return a paginated user list (endpoint is closed)', async () => {
     const response = await request(app)
         .get('/users?page=1&limit=10')
         .set('Authorization', token());
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode).toBe(403);
 });
 
 test('Should return a token when registering a user', async () => {
@@ -232,9 +233,398 @@ test('Should return 404 from authorizeOwner when the resource does not exist', a
 });
 
 // =============================================================
-// Sprint 3 — critical-flow integration-style tests (apply / chat /
-// recommendations) on top of the mocked DB
+// Sprint 4 — authorization / ownership negative tests.
+// These are the tests that were missing: they assert that a
+// request from the WRONG user is rejected, not just that a
+// request from the RIGHT user succeeds.
 // =============================================================
+
+test('Should reject an update to another users profile (IDOR)', async () => {
+    // Attacker holds a valid token for user_id 1 but targets user_id 2.
+    const attackerToken = 'Bearer ' + jwt.sign({ user_id: 1, role: 'candidate' }, process.env.JWT_SECRET);
+
+    const response = await request(app)
+        .put('/users/2')
+        .send({ first_name: 'Hacked' })
+        .set('Authorization', attackerToken);
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('Should reject reading another users profile (IDOR)', async () => {
+    const attackerToken = 'Bearer ' + jwt.sign({ user_id: 1, role: 'candidate' }, process.env.JWT_SECRET);
+
+    const response = await request(app)
+        .get('/users/2')
+        .set('Authorization', attackerToken);
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('Should not let a client escalate its own role via profile update', async () => {
+    // A candidate attempts to promote themselves to employer.
+    const response = await request(app)
+        .put('/users/1')
+        .send({ role: 'employer', is_verified: 1 })
+        .set('Authorization', token());
+
+    // Whether the update succeeds or not, the role must be ignored.
+    // We assert on the SQL actually executed against the DB.
+    const updateCalls = db.promise().query.mock.calls.filter(c =>
+        String(c[0]).toLowerCase().includes('update users set')
+    );
+    updateCalls.forEach(call => {
+        expect(String(call[0]).toLowerCase()).not.toContain('role');
+    });
+});
+
+test('Should not let a candidate accept their own application', async () => {
+    const response = await request(app)
+        .put('/applications/application/1')
+        .set('Authorization', token()); // candidate token
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('GET /applications must scope results to the authenticated user', async () => {
+    db.promise().query.mockResolvedValueOnce([[]]);
+
+    const response = await request(app)
+        .get('/applications')
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(200);
+    const selectCall = db.promise().query.mock.calls.find(c =>
+        String(c[0]).toLowerCase().includes('select') &&
+        String(c[0]).toLowerCase().includes('from applications')
+    );
+    expect(selectCall).toBeDefined();
+    expect(String(selectCall[0]).toLowerCase()).toContain('where');
+});
+
+test('GET /messages must scope results to the authenticated user', async () => {
+    db.promise().query.mockResolvedValueOnce([[]]);
+
+    const response = await request(app)
+        .get('/messages')
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(200);
+    const selectCall = db.promise().query.mock.calls.find(c =>
+        String(c[0]).toLowerCase().includes('from messages')
+    );
+    expect(selectCall).toBeDefined();
+    expect(String(selectCall[0]).toLowerCase()).toContain('where');
+});
+
+test('Should not let a candidate set the status of their own application to accepted', async () => {
+    db.promise().query.mockResolvedValueOnce([[]]); // no existing application
+    db.promise().query.mockResolvedValueOnce([{ insertId: 1, affectedRows: 1 }]);
+
+    const response = await request(app)
+        .post('/applications')
+        .send({ job_id: 3, status: 'accepted' })
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(201);
+    const insertCall = db.promise().query.mock.calls.find(c =>
+        String(c[0]).toLowerCase().includes('insert into applications')
+    );
+    expect(insertCall).toBeDefined();
+    // The stored status must be the server-chosen default, not the client's value.
+    expect(insertCall[1][2]).toBe('pending');
+});
+
+// =============================================================
+// Sprint 4 — remaining ownership gaps found by the systematic
+// grep audit of every GET route that authenticates but does not
+// authorize. Four endpoints still returned rows for any user id.
+// =============================================================
+
+test('GET /profiles/:userId must only return the callers own profile', async () => {
+    db.promise().query.mockResolvedValueOnce([[{ user_id: 1, cv: 'secret.pdf' }]]);
+
+    const response = await request(app)
+        .get('/profiles/2')
+        .set('Authorization', token()); // token is user_id 1
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('GET /search_history must only return the callers own history', async () => {
+    db.promise().query.mockResolvedValueOnce([[]]);
+
+    const response = await request(app)
+        .get('/search_history')
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(200);
+    const selectCall = db.promise().query.mock.calls.find(c =>
+        String(c[0]).toLowerCase().includes('from search_history')
+    );
+    expect(selectCall).toBeDefined();
+    expect(String(selectCall[0]).toLowerCase()).toContain('where');
+});
+
+test('GET /applications/:application_id must reject a non-owner', async () => {
+    db.promise().query.mockResolvedValueOnce([[{ application_id: 1, user_id: 9 }]]);
+
+    const response = await request(app)
+        .get('/applications/1')
+        .set('Authorization', token()); // token is user_id 1, row belongs to 9
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('GET /users must not expose every user to any authenticated caller', async () => {
+    const response = await request(app)
+        .get('/users')
+        .set('Authorization', token()); // a candidate token, not an admin
+
+    // The endpoint is closed: no bulk user dump for ordinary accounts.
+    expect(response.statusCode).toBe(403);
+    expect(response.body.error).toMatch(/forbidden/i);
+});
+
+
+// =============================================================
+// =============================================================
+// Sprint 4 — recommendations write-path + input validation.
+// The AI score is server-generated; clients must not be able to set it
+// or delete arbitrary recommendations. Also: numeric inputs are validated
+// so a bad type returns 400, not a 500 from MySQL.
+// =============================================================
+
+test('PUT /recommendations/:id must reject a non-owner', async () => {
+    db.promise().query.mockResolvedValueOnce([[{ recommendation_id: 1, user_id: 9 }]]);
+
+    const response = await request(app)
+        .put('/recommendations/1')
+        .send({ score: 10 })
+        .set('Authorization', token()); // token is user 1, row belongs to 9
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('DELETE /recommendations/:id must reject a non-owner', async () => {
+    db.promise().query.mockResolvedValueOnce([[{ recommendation_id: 1, user_id: 9 }]]);
+
+    const response = await request(app)
+        .delete('/recommendations/1')
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(403);
+});
+
+test('PUT /recommendations/:id must reject a non-numeric score', async () => {
+    // authorizeOwner aliases the column as `owner_id` — mock it that way.
+    db.promise().query.mockResolvedValueOnce([[{ owner_id: 1 }]]);
+
+    const response = await request(app)
+        .put('/recommendations/1')
+        .send({ score: 'not-a-number' })
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(400);
+});
+
+test('POST /applications must reject a non-numeric job_id', async () => {
+    const response = await request(app)
+        .post('/applications')
+        .send({ job_id: 'not-a-number' })
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(400);
+});
+
+test('POST /messages must reject a non-numeric receiver_id', async () => {
+    const response = await request(app)
+        .post('/messages')
+        .send({ receiver_id: 'abc', message: 'hi' })
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(400);
+});
+
+test('POST /jobs must reject a non-numeric salary', async () => {
+    const response = await request(app)
+        .post('/jobs')
+        .send({ title: 'Dev', salary: 'lots' })
+        .set('Authorization', 'Bearer ' + jwt.sign({ user_id: 1, role: 'employer' }, process.env.JWT_SECRET));
+
+    expect([400, 422]).toContain(response.statusCode);
+});
+
+
+test('POST /saved_jobs must reject a non-numeric job_id', async () => {
+    const response = await request(app)
+        .post('/saved_jobs')
+        .send({ job_id: 'abc' })
+        .set('Authorization', token());
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body.error).toMatch(/job_id/);
+});
+
+test('POST /jobs must reject a non-numeric company_id', async () => {
+    const response = await request(app)
+        .post('/jobs')
+        .send({ title: 'Dev', company_id: 'abc', salary: 100, location: 'x',
+                description: 'x', skills_required: 'x', job_type: 'x',
+                remote_option: 'x', category: 'x' })
+        .set('Authorization', 'Bearer ' + jwt.sign({ user_id: 1, role: 'employer' }, process.env.JWT_SECRET));
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body.error).toMatch(/company_id/);
+});
+
+
+// A fresh signup must never be pre-verified, regardless of what the
+// client puts in the body (mass assignment).
+// =============================================================
+
+test('Should force is_verified to 0 on signup regardless of client input', async () => {
+    db.promise().query.mockResolvedValueOnce([{ insertId: 42 }]);
+
+    await request(app)
+        .post('/users')
+        .send({
+            first_name: 'Eve', last_name: 'Attacker', email: 'eve@example.com',
+            password: 'secret123', date_of_birth: '1990-01-01',
+            phone_number: '123456',
+            is_verified: 1,          // tries to self-verify
+            role: 'candidate',
+        });
+
+    const insertCall = db.promise().query.mock.calls.find(c =>
+        String(c[0]).toLowerCase().includes('insert into users')
+    );
+    expect(insertCall).toBeDefined();
+    // is_verified is the 7th bound parameter and must always be 0.
+    expect(insertCall[1][6]).toBe(0);
+});
+
+
+// Sprint 4 — socket authorization tests.
+//
+// The socket layer previously accepted ANY userId from the client
+// with no authentication: registerUser trusted the payload, and
+// sendMessage wrote straight to MySQL from the claimed senderId.
+// These tests assert that a socket connection must present a valid
+// JWT, and that identity comes from the token, never from the event.
+// =============================================================
+
+// Helper: build a socket.io client that connects with a given auth.
+const { io: ioClient } = require('socket.io-client');
+
+const startSocketServer = () => new Promise((resolve) => {
+    const httpServer = require('http').createServer();
+    const initializeSocket = require('./socket');
+    const io = initializeSocket(httpServer, db);
+    httpServer.listen(0, () => {
+        resolve({
+            io,
+            httpServer,
+            port: httpServer.address().port,
+            close: () => new Promise(r => { io.close(); httpServer.close(r); }),
+        });
+    });
+});
+
+const connectClient = (port, auth) => new Promise((resolve, reject) => {
+    const client = ioClient(`http://localhost:${port}`, {
+        auth,
+        transports: ['websocket'],
+        forceNew: true,
+        reconnection: false,
+        timeout: 2000,
+    });
+    const timer = setTimeout(() => { client.close(); reject(new Error('connect timeout')); }, 3000);
+    client.on('connect', () => { clearTimeout(timer); resolve(client); });
+    client.on('connect_error', (err) => { clearTimeout(timer); client.close(); reject(err); });
+});
+
+describe('Socket authorization', () => {
+    let server;
+
+    beforeAll(async () => {
+        server = await startSocketServer();
+    });
+
+    afterAll(async () => {
+        await server.close();
+    });
+
+    beforeEach(() => {
+        db.promise().query.mockReset();
+    });
+
+    test('Should reject a socket connection with no token', async () => {
+        await expect(connectClient(server.port, {}))
+            .rejects.toThrow();
+    });
+
+    test('Should reject a socket connection with an invalid token', async () => {
+        await expect(connectClient(server.port, { token: 'not-a-jwt' }))
+            .rejects.toThrow();
+    });
+
+    test('Should accept a socket connection with a valid token', async () => {
+        const client = await connectClient(server.port, {
+            token: jwt.sign({ user_id: 1, role: 'candidate' }, process.env.JWT_SECRET),
+        });
+        expect(client.connected).toBe(true);
+        client.close();
+    });
+
+    test('Should ignore registerUser spoofing and use the token identity', async () => {
+        // Receiver connects with a valid token for user 2.
+        const receiver = await connectClient(server.port, {
+            token: jwt.sign({ user_id: 2, role: 'employer' }, process.env.JWT_SECRET),
+        });
+        const received = [];
+        receiver.on('receiveMessage', (m) => received.push(m));
+
+        // Sender connects with a valid token for user 1, then lies about
+        // its identity via the legacy registerUser event.
+        const sender = await connectClient(server.port, {
+            token: jwt.sign({ user_id: 1, role: 'candidate' }, process.env.JWT_SECRET),
+        });
+        sender.emit('registerUser', 999);
+        await new Promise(r => setTimeout(r, 100));
+
+        // REST already persisted this message; the socket only relays it.
+        sender.emit('sendMessage', { receiver_id: 2, message_id: 77, message: 'hi' });
+        await new Promise(r => setTimeout(r, 200));
+
+        expect(received).toHaveLength(1);
+        // server-authoritative: sender is 1 (the verified JWT), never 999.
+        expect(received[0].sender_id).toBe(1);
+        expect(received[0].receiver_id).toBe(2);
+        expect(received[0].message_id).toBe(77);
+
+        sender.close();
+        receiver.close();
+    });
+
+    test('Should never write to the database from the socket layer', async () => {
+        const client = await connectClient(server.port, {
+            token: jwt.sign({ user_id: 1, role: 'candidate' }, process.env.JWT_SECRET),
+        });
+
+        client.emit('sendMessage', { senderId: 1, receiverId: 2, messageContent: 'hi' });
+        await new Promise(r => setTimeout(r, 150));
+
+        const insertCall = db.promise().query.mock.calls.find(c =>
+            String(c[0]).toLowerCase().includes('insert into messages')
+        );
+        // The REST route owns persistence. The socket only relays.
+        expect(insertCall).toBeUndefined();
+
+        client.close();
+    });
+});
+
 
 test('Should submit an application for a job the candidate has not applied to', async () => {
     // First query: duplicate-check SELECT returns no existing row.
@@ -281,7 +671,9 @@ test('Should return 400 when posting a message without a receiver', async () => 
         .set('Authorization', token());
 
     expect(response.statusCode).toBe(400);
-    expect(response.body.error).toContain('required fields');
+    // The message is now field-specific (400 for a bad receiver_id type),
+    // replacing the older generic "required fields" wording.
+    expect(response.body.error).toMatch(/receiver_id|message/i);
 });
 
 test('Should kick off recommendation generation and report started', async () => {

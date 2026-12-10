@@ -10,10 +10,21 @@ router.post('/', authenticateToken, async (req, res, next) => {
     const { job_id, status } = req.body;
     const user_id = req.user.user_id; // server-authoritative
 
+    // Validate type: a non-numeric job_id would hit MySQL and surface as
+    // a 500 instead of a clean 400.
+    const jid = Number(job_id);
+    if (!Number.isInteger(jid) || jid <= 0) {
+        return res.status(400).json({ error: 'job_id must be a positive integer' });
+    }
+
+    // Server-authoritative: the applicant cannot mark their own
+    // application as accepted — only an employer can do that later.
+    const serverStatus = 'pending';
+
     try {
         const [results] = await db.promise().query(
             'SELECT * FROM applications WHERE user_id = ? AND job_id = ?',
-            [user_id, job_id]
+            [user_id, jid]
         );
         if (results.length > 0) {
             return res.status(400).json({ error: 'You have already applied for this job.' });
@@ -21,7 +32,7 @@ router.post('/', authenticateToken, async (req, res, next) => {
 
         await db.promise().query(
             'INSERT INTO applications (user_id, job_id, status) VALUES (?, ?, ?)',
-            [user_id, job_id, status]
+            [user_id, jid, serverStatus]
         );
         res.status(201).json({ message: 'Application submitted successfully!' });
     } catch (err) {
@@ -32,10 +43,15 @@ router.post('/', authenticateToken, async (req, res, next) => {
     }
 });
 
-// GET all applications
+// GET all applications — scoped to the authenticated user only.
+// Without the WHERE clause this returned every application in the
+// system to any logged-in user (IDOR-read).
 router.get('/', authenticateToken, async (req, res) => {
     try {
-        const [results] = await db.promise().query('SELECT * FROM applications');
+        const [results] = await db.promise().query(
+            'SELECT * FROM applications WHERE user_id = ?',
+            [req.user.user_id]
+        );
 
         if (results.length === 0) {
             return res.status(200).json([]);
@@ -140,20 +156,19 @@ router.get('/employer/:user_id', authenticateToken, authorizeSelf('user_id'), as
 
 
 // GET application by application_id
-router.get('/:application_id', authenticateToken, async (req, res) => {
-    const applicationId = req.params.application_id;
-
+// Ownership: an application reveals who applied to which job. Only the
+// applicant (user_id on the row) may read it (IDOR-read).
+router.get('/:application_id', authenticateToken, authorizeOwner('application_id', 'applications', 'user_id'), async (req, res) => {
     try {
-        const query = 'SELECT * FROM applications WHERE application_id = ?';
-        const [results] = await db.promise().query(query, [applicationId]);
-
-        if (results.length === 0) {
-            return res.status(404).json({ error: `Application with ID ${applicationId} not found` });
-        }
+        // authorizeOwner already verified ownership and loaded the row.
+        const [results] = await db.promise().query(
+            'SELECT * FROM applications WHERE application_id = ?',
+            [req.params.application_id]
+        );
 
         res.status(200).json(results[0]);
     } catch (err) {
-        console.error(`Error fetching application with ID ${applicationId}:`, err.message);
+        console.error(`Error fetching application with ID ${req.params.application_id}:`, err.message);
         res.status(500).json({ error: 'Failed to fetch application. Please try again later.' });
     }
 });
