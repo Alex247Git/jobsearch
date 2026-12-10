@@ -6,8 +6,8 @@
 
 [![MIT License](https://img.shields.io/badge/License-MIT-brightgreen.svg)](LICENSE)
 [![CI Status](https://img.shields.io/badge/CI-passing-brightgreen.svg)](.github/workflows/ci.yml)
-[![Backend Audit](https://img.shields.io/badge/Backend_Audit-37_vulns-yellow.svg)]()
-[![Frontend Audit](https://img.shields.io/badge/Frontend_Audit-8_vulns-yellow.svg)]()
+[![Backend Audit](https://img.shields.io/badge/Backend_Audit-24_vulns-yellow.svg)]()
+[![Frontend Audit](https://img.shields.io/badge/Frontend_Audit-6_vulns-yellow.svg)]()
 [![Backend Tests](https://img.shields.io/badge/Tests-52%2F52-brightgreen.svg)]()
 [![Frontend Tests](https://img.shields.io/badge/Tests-7%2F7-brightgreen.svg)]()
 
@@ -369,7 +369,7 @@ Smoke-tested: a frontend resume scores **1.78** vs **0.15** for an unrelated can
 | Socket spoofing  | ✅ JWT required at handshake; identity never read from event payload  |
 | Secret leak      | ✅ `.env` gitignored, fail-fast on startup                            |
 | CSRF             | ✅ N/A (token in header, not cookie)                                  |
-| npm audit        | ⚠️ Backend: 37 vulns (24 mod, 10 high, 3 crit), Frontend: 8 vulns (1 mod, 5 high, 2 crit) — all in devDependencies or transitive deps; runtime deps clean |
+| npm audit        | ⚠️ Backend: 24 vulns (19 mod, 5 high, 0 crit), Frontend: 6 vulns (1 mod, 3 high, 2 crit) — all in devDependencies or transitive deps; runtime deps clean |
 
 ### 📋 Authorization audit — tracked work
 
